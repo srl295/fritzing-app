@@ -15,6 +15,8 @@
 
 LATESTBOOST = 0
 
+boost_root = /opt/homebrew/opt/boost/include
+
 # reduce warning messages by checking if variables are defined before using them
 defined(boost_root, var) {
     LATESTBOOST = user
@@ -32,7 +34,7 @@ defined(boost_root, var) {
     message("Using fritzing boost detect script.")
 
     # boost_1_54_0 is buggy
-	BOOSTS = 85
+        BOOSTS = 85
     for(boost, BOOSTS) {
         exists(../../boost_1_$${boost}_0) {
             LATESTBOOST = $$boost

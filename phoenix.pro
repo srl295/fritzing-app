@@ -19,7 +19,7 @@
 # ********************************************************************
 
 QT_LEAST=6.5.3
-QT_MOST=6.10.10
+QT_MOST=6.20  # not sure what this is for.
 !versionAtLeast(QT_VERSION, $${QT_LEAST}):error("Use at least Qt version $${QT_LEAST}")
 !versionAtMost(QT_VERSION, $${QT_MOST}):error("Use at most Qt version $${QT_MOST}")
 
@@ -93,7 +93,8 @@ macx {
     LIBS += -framework Carbon
     LIBS += -framework IOKit
     LIBS += -liconv
-    QMAKE_APPLE_DEVICE_ARCHS = x86_64 arm64
+    # Don’t try to build for intel.
+    QMAKE_APPLE_DEVICE_ARCHS = arm64
 }
 unix {
     !macx { # unix is defined on mac

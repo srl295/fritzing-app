@@ -24,7 +24,7 @@ along with Fritzing.  If not, see <http://www.gnu.org/licenses/>.
 #include "../processeventblocker.h"
 #include "clipperhelpers.h"
 
-#include <clipper.hpp>
+#include <clipper2/clipper.h>
 
 #include <QBitArray>
 #include <QFile>
@@ -43,13 +43,13 @@ using boost::math::epsilon_difference;
 #include <limits>
 #include <QtConcurrentRun>
 
-using namespace ClipperLib;
+using namespace Clipper2Lib;
 
 
 const QString GroundPlaneGenerator::KeepoutSettingName("GPG_Keepout");
 const double GroundPlaneGenerator::KeepoutDefaultMils = 10;
 
-static QList<Paths> convertCopperPolygonsToGroundPlane(Paths nonCopper, Paths thermalReliefPads, double pixelFactor, double keepoutMils, QPointF *seedPoint);
+static QList<Paths64> convertCopperPolygonsToGroundPlane(Paths64 nonCopper, Paths64 thermalReliefPads, double pixelFactor, double keepoutMils, QPointF *seedPoint);
 
 class GroundPlanePaintDevice;
 
@@ -88,16 +88,12 @@ public:
 		return User;
 	}
 
-	Paths grabCopper() {
-		Clipper cp;
-		Paths result;
-		cp.AddPaths(clipperPaths, ptSubject, true);
-		cp.Execute(ctUnion, result, pftNonZero, pftNonZero);
-		return result;
+	Paths64 grabCopper() {
+		return Union(clipperPaths, FillRule::NonZero);
 	}
 
 private:
-	Paths clipperPaths;
+	Paths64 clipperPaths;
 };
 
 class GroundPlanePaintDevice : public QPaintDevice {
@@ -115,7 +111,7 @@ public:
 		return groundPlaneEngine;
 	}
 
-	Paths grabCopper() const {
+	Paths64 grabCopper() const {
 		return groundPlaneEngine->grabCopper();
 	}
 
@@ -155,45 +151,44 @@ private:
 };
 
 QString GroundPlaneGenerator::ConnectorName = "connector0pad";
-void saveClipperPathsToFile(Paths &paths, double clipperDPI, QString filename);
+void saveClipperPathsToFile(Paths64 &paths, double clipperDPI, QString filename);
 
 void GroundPlanePaintEngine::drawPath(const QPainterPath &path) {
 	bool hasPen = state->pen().style() != Qt::NoPen;
 	bool hasBrush = state->brush().style() != Qt::NoBrush;
 	QList<QPolygonF> polygons = path.toSubpathPolygons();
 	if (hasBrush) {
-		Paths paths = polygonsToClipper(polygons, state->transform());
-		Clipper cp;
-		cp.AddPaths(clipperPaths, ptSubject, true);
-		cp.AddPaths(paths, ptClip, true);
-		cp.Execute(ctUnion, clipperPaths, pftNonZero, pftNonZero);
+		Paths64 paths = polygonsToClipper(polygons, state->transform());
+		clipperPaths = Union(clipperPaths, paths, FillRule::NonZero);
 	}
 	if (hasPen && state->pen().widthF() != 0) {
 		QPainterPath stroke = QPainterPathStroker(state->pen()).createStroke(path);
-		Paths strokePath = polygonsToClipper(stroke.toFillPolygons(), state->transform());
-		Clipper cp;
-		cp.AddPaths(clipperPaths, ptSubject, true);
-		cp.AddPaths(strokePath, ptClip, true);
-		cp.Execute(ctUnion, clipperPaths, pftNonZero, stroke.fillRule() == Qt::OddEvenFill ? pftEvenOdd : pftNonZero);
+		Paths64 strokePath = polygonsToClipper(stroke.toFillPolygons(), state->transform());
+		FillRule fillRule = stroke.fillRule() == Qt::OddEvenFill ? FillRule::EvenOdd : FillRule::NonZero;
+		Clipper64 cp;
+		cp.AddSubject(clipperPaths);
+		cp.AddClip(strokePath);
+		cp.Execute(ClipType::Union, fillRule, clipperPaths);
 	}
 }
 
 void GroundPlanePaintEngine::drawPolygon(const QPointF *points, int pointCount, QPaintEngine::PolygonDrawMode mode) {
 	bool hasPen = state->pen().style() != Qt::NoPen;
 	bool hasBrush = state->brush().style() != Qt::NoBrush;
-	Path path;
-	Paths result;
+	Path64 path;
+	Paths64 result;
 	for (int i = 0; i < pointCount; i++) {
 		const QPointF p2 = state->transform().map(points[i]);
-		path << IntPoint((cInt) (p2.x()), (cInt) (p2.y()));
+		path << Point64((int64_t) (p2.x()), (int64_t) (p2.y()));
 	}
 	ClipperOffset co;
 	co.AddPath(path, qtToClipperJoinType(state->pen().joinStyle()), qtToClipperEndType(state->pen().capStyle(), mode == QPaintEngine::PolylineMode, hasBrush));
-	co.Execute(result, hasPen ? state->pen().widthF() / 2 / GraphicsUtils::StandardFritzingDPI * dynamic_cast<GroundPlanePaintDevice *>(paintDevice())->dpi : 0);
-	Clipper cp;
-	cp.AddPaths(clipperPaths, ptSubject, true);
-	cp.AddPaths(result, ptClip, true);
-	cp.Execute(ctUnion, clipperPaths, pftNonZero, qtToClipperFillType(mode));
+	double delta = hasPen ? state->pen().widthF() / 2 / GraphicsUtils::StandardFritzingDPI * dynamic_cast<GroundPlanePaintDevice *>(paintDevice())->dpi : 0;
+	co.Execute(delta, result);
+	Clipper64 cp;
+	cp.AddSubject(clipperPaths);
+	cp.AddClip(result);
+	cp.Execute(ClipType::Union, qtToClipperFillType(mode), clipperPaths);
 }
 
 GroundPlaneGenerator::GroundPlaneGenerator() {
@@ -249,7 +244,7 @@ bool GroundPlaneGenerator::generateGroundPlane(const QString &boardSvg, QSizeF b
 	return future.result();
 }
 
-void saveClipperPathsToFile(Paths &paths, double clipperDPI, QString filename) {
+void saveClipperPathsToFile(Paths64 &paths, double clipperDPI, QString filename) {
 	QFile f(filename);
 	f.open(QFile::WriteOnly);
 	QTextStream fs(&f);
@@ -261,8 +256,8 @@ bool GroundPlaneGenerator::generateGroundPlaneFn(const GPGParams & constParams) 
 	GPGParams params = constParams;
 	double bWidth, bHeight;
 	double clipperDPI = params.res;
-	Paths groundConnectorsZone;
-	Paths groundThermalConnectors;
+	Paths64 groundConnectorsZone;
+	Paths64 groundThermalConnectors;
 	createGroundThermalPads(params, clipperDPI, groundConnectorsZone, groundThermalConnectors);
 
 	QRectF br = params.board->sceneBoundingRect();
@@ -274,55 +269,55 @@ bool GroundPlaneGenerator::generateGroundPlaneFn(const GPGParams & constParams) 
 	painter.begin(&copperDevice);
 	renderer.render(&painter);
 	painter.end();
-	Paths copper = copperDevice.grabCopper();
+	Paths64 copper = copperDevice.grabCopper();
 	GroundPlanePaintDevice boardDevice(bWidth, bHeight, clipperDPI);
 	painter.begin(&boardDevice);
 	QSvgRenderer(params.boardSvg.toUtf8()).render(&painter);
 	painter.end();
-	Paths board = boardDevice.grabCopper();
+	Paths64 board = boardDevice.grabCopper();
 
-	Clipper cp;
-	Paths copperWithoutGroundConnectors;
-	Paths groundConnectors;
-	cp.AddPaths(copper, ptSubject, true);
-	cp.AddPaths(groundConnectorsZone, ptClip, true);
-	cp.Execute(ctIntersection, groundConnectors, pftNonZero, pftNonZero);
-	cp.Execute(ctDifference, copperWithoutGroundConnectors, pftNonZero, pftNonZero);
+	Clipper64 cp;
+	Paths64 copperWithoutGroundConnectors;
+	Paths64 groundConnectors;
+	cp.AddSubject(copper);
+	cp.AddClip(groundConnectorsZone);
+	cp.Execute(ClipType::Intersection, FillRule::NonZero, groundConnectors);
+	cp.Execute(ClipType::Difference, FillRule::NonZero, copperWithoutGroundConnectors);
 
 	cp.Clear();
-	Paths nonCopper;
-	cp.AddPaths(board, ptSubject, true);
+	Paths64 nonCopper;
+	cp.AddSubject(board);
 
 	double BORDERMILS = 30;
 	double extraOutlineClearance = BORDERMILS - params.keepoutMils;
 	if (extraOutlineClearance > 0) {
 		ClipperOffset co;
-		Paths copperOutlineClearance;
-		co.AddPaths(board, jtRound, ClipperLib::etClosedLine);
-		co.Execute(copperOutlineClearance, extraOutlineClearance / 1000.0 * clipperDPI);
-		cp.AddPaths(copperOutlineClearance, ptClip, true);
+		Paths64 copperOutlineClearance;
+		co.AddPaths(board, JoinType::Round, EndType::Joined);
+		co.Execute(extraOutlineClearance / 1000.0 * clipperDPI, copperOutlineClearance);
+		cp.AddClip(copperOutlineClearance);
 	}
 
-	cp.AddPaths(copperWithoutGroundConnectors, ptClip, true);
-	cp.Execute(ctDifference, nonCopper, pftNonZero, pftNonZero);
+	cp.AddClip(copperWithoutGroundConnectors);
+	cp.Execute(ClipType::Difference, FillRule::NonZero, nonCopper);
 
 	ClipperOffset co;
-	Paths expandedGroundConnectors;
-	co.AddPaths(groundConnectors, jtRound, etClosedPolygon);
-	co.Execute(expandedGroundConnectors, params.keepoutMils / 1000.0 * clipperDPI);
+	Paths64 expandedGroundConnectors;
+	co.AddPaths(groundConnectors, JoinType::Round, EndType::Polygon);
+	co.Execute(params.keepoutMils / 1000.0 * clipperDPI, expandedGroundConnectors);
 
 	cp.Clear();
-	Paths thermalReliefPads;
-	cp.AddPaths(expandedGroundConnectors, ptSubject, true);
-	cp.AddPaths(groundThermalConnectors, ptClip, true);
-	cp.Execute(ctDifference, thermalReliefPads, pftNonZero, pftNonZero);
+	Paths64 thermalReliefPads;
+	cp.AddSubject(expandedGroundConnectors);
+	cp.AddClip(groundThermalConnectors);
+	cp.Execute(ClipType::Difference, FillRule::NonZero, thermalReliefPads);
 
-	QList<Paths> groundCopper = convertCopperPolygonsToGroundPlane(nonCopper, thermalReliefPads, clipperDPI, params.keepoutMils, params.seedPoint);
+	QList<Paths64> groundCopper = convertCopperPolygonsToGroundPlane(nonCopper, thermalReliefPads, clipperDPI, params.keepoutMils, params.seedPoint);
 	makeCopperFillFromPolygons(groundCopper, params.res, params.color, true, QSizeF(.05, .05), 1 / GraphicsUtils::SVGDPI);
 	return true;
 }
 
-void GroundPlaneGenerator::createGroundThermalPads(GPGParams &params, double clipperDPI, Paths &groundConnectorsZone, Paths &groundThermalConnectors) {
+void GroundPlaneGenerator::createGroundThermalPads(GPGParams &params, double clipperDPI, Paths64 &groundConnectorsZone, Paths64 &groundThermalConnectors) {
 	QTransform seedInflater;
 	QSizeF clipperSize = params.boardImageSize * clipperDPI / GraphicsUtils::SVGDPI;
 	seedInflater.scale(clipperSize.width(), clipperSize.height());
@@ -338,86 +333,87 @@ void GroundPlaneGenerator::createGroundThermalPads(GPGParams &params, double cli
 		double hw = bounds.width() / 2;
 		double hh = bounds.height() / 2;
 		double halfTraceWidth = std::max(std::min(hw, hh) / 3, keepout / 2);
-		Path verticalRectangle;
+		Path64 verticalRectangle;
 		verticalRectangle
-				<< IntPoint((cInt) (cx - halfTraceWidth), (cInt) (cy - hh - keepout))
-				<< IntPoint((cInt) (cx + halfTraceWidth), (cInt) (cy - hh - keepout))
-				<< IntPoint((cInt) (cx + halfTraceWidth), (cInt) (cy + hh + keepout))
-				<< IntPoint((cInt) (cx - halfTraceWidth), (cInt) (cy + hh + keepout));
-		Path verticalRectangle1;
+				<< Point64((int64_t) (cx - halfTraceWidth), (int64_t) (cy - hh - keepout))
+				<< Point64((int64_t) (cx + halfTraceWidth), (int64_t) (cy - hh - keepout))
+				<< Point64((int64_t) (cx + halfTraceWidth), (int64_t) (cy + hh + keepout))
+				<< Point64((int64_t) (cx - halfTraceWidth), (int64_t) (cy + hh + keepout));
+		Path64 verticalRectangle1;
 		verticalRectangle1
-				<< IntPoint((cInt) (cx - halfTraceWidth), (cInt) (cy - hh - keepout))
-				<< IntPoint((cInt) (cx + halfTraceWidth), (cInt) (cy - hh - keepout))
-				<< IntPoint((cInt) (cx + halfTraceWidth), (cInt) (cy - hh / 2))
-				<< IntPoint((cInt) (cx - halfTraceWidth), (cInt) (cy - hh / 2));
-		Path verticalRectangle2;
+				<< Point64((int64_t) (cx - halfTraceWidth), (int64_t) (cy - hh - keepout))
+				<< Point64((int64_t) (cx + halfTraceWidth), (int64_t) (cy - hh - keepout))
+				<< Point64((int64_t) (cx + halfTraceWidth), (int64_t) (cy - hh / 2))
+				<< Point64((int64_t) (cx - halfTraceWidth), (int64_t) (cy - hh / 2));
+		Path64 verticalRectangle2;
 		verticalRectangle2
-				<< IntPoint((cInt) (cx - halfTraceWidth), (cInt) (cy + hh / 2))
-				<< IntPoint((cInt) (cx + halfTraceWidth), (cInt) (cy + hh / 2))
-				<< IntPoint((cInt) (cx + halfTraceWidth), (cInt) (cy + hh + keepout))
-				<< IntPoint((cInt) (cx - halfTraceWidth), (cInt) (cy + hh + keepout));
-		Path horizontalRectangle1;
+				<< Point64((int64_t) (cx - halfTraceWidth), (int64_t) (cy + hh / 2))
+				<< Point64((int64_t) (cx + halfTraceWidth), (int64_t) (cy + hh / 2))
+				<< Point64((int64_t) (cx + halfTraceWidth), (int64_t) (cy + hh + keepout))
+				<< Point64((int64_t) (cx - halfTraceWidth), (int64_t) (cy + hh + keepout));
+		Path64 horizontalRectangle1;
 		horizontalRectangle1
-				<< IntPoint((cInt) (cx + hw / 2), (cInt) (cy - halfTraceWidth))
-				<< IntPoint((cInt) (cx + hw + keepout), (cInt) (cy - halfTraceWidth))
-				<< IntPoint((cInt) (cx + hw + keepout), (cInt) (cy + halfTraceWidth))
-				<< IntPoint((cInt) (cx + hw / 2), (cInt) (cy + halfTraceWidth));
-		Path horizontalRectangle2;
+				<< Point64((int64_t) (cx + hw / 2), (int64_t) (cy - halfTraceWidth))
+				<< Point64((int64_t) (cx + hw + keepout), (int64_t) (cy - halfTraceWidth))
+				<< Point64((int64_t) (cx + hw + keepout), (int64_t) (cy + halfTraceWidth))
+				<< Point64((int64_t) (cx + hw / 2), (int64_t) (cy + halfTraceWidth));
+		Path64 horizontalRectangle2;
 		horizontalRectangle2
-				<< IntPoint((cInt) (cx - hw - keepout), (cInt) (cy - halfTraceWidth))
-				<< IntPoint((cInt) (cx - hw / 2), (cInt) (cy - halfTraceWidth))
-				<< IntPoint((cInt) (cx - hw / 2), (cInt) (cy + halfTraceWidth))
-				<< IntPoint((cInt) (cx - hw - keepout), (cInt) (cy + halfTraceWidth));
+				<< Point64((int64_t) (cx - hw - keepout), (int64_t) (cy - halfTraceWidth))
+				<< Point64((int64_t) (cx - hw / 2), (int64_t) (cy - halfTraceWidth))
+				<< Point64((int64_t) (cx - hw / 2), (int64_t) (cy + halfTraceWidth))
+				<< Point64((int64_t) (cx - hw - keepout), (int64_t) (cy + halfTraceWidth));
 		groundThermalConnectors << verticalRectangle1 << verticalRectangle2 << horizontalRectangle1 << horizontalRectangle2;
 	}
 }
 
-Paths findPolygonForPoint(PolyTree &tree, IntPoint seedPoint) {
-	PolyNode *foundNode = NULL;
-	for(int i = 0; i < tree.ChildCount(); i++) {
-		if (PointInPolygon(seedPoint, tree.Childs[i]->Contour))
-			foundNode = tree.Childs[i];
+Paths64 findPolygonForPoint(PolyTree64 &tree, Point64 seedPoint) {
+	PolyPath64 *foundNode = NULL;
+	for (size_t i = 0; i < tree.Count(); i++) {
+		PolyPath64 *node = tree.Child(i);
+		if (PointInPolygon(seedPoint, node->Polygon()) != PointInPolygonResult::IsOutside)
+			foundNode = node;
 	}
-	Paths polygon;
+	Paths64 polygon;
 	if (foundNode) {
-		polygon.push_back(foundNode->Contour);
-		for (int i = 0; i < foundNode->ChildCount(); i++) {
-			PolyNode *child = foundNode->Childs[i];
-			polygon.push_back(child->Contour);
-			/* for (int j = 0; j < child->ChildCount(); j++)
-				 contours.append(child->Childs[j]);*/
+		polygon.push_back(foundNode->Polygon());
+		for (size_t i = 0; i < foundNode->Count(); i++) {
+			PolyPath64 *child = foundNode->Child(i);
+			polygon.push_back(child->Polygon());
+			/* for (size_t j = 0; j < child->Count(); j++)
+				 contours.append(child->Child(j));*/
 		}
 	}
 	return polygon;
 }
 
 // this sorts a polygon tree to a list<(contour, hole1, hole2, ...)>
-void sortPolygons(PolyTree &tree, QList<Paths> &polygons) {
-	QList<PolyNode *> contours;
-		for (PolyNode *initialNode : tree.Childs) {
-			contours.append(initialNode);
-		}
+void sortPolygons(PolyTree64 &tree, QList<Paths64> &polygons) {
+	QList<PolyPath64 *> contours;
+	for (size_t i = 0; i < tree.Count(); i++) {
+		contours.append(tree.Child(i));
+	}
 	while (contours.length()) {
-		PolyNode *node = contours.takeFirst();
-		Paths polygon;
-		polygon.push_back(node->Contour);
-		for (int i = 0; i < node->ChildCount(); i++) {
-			PolyNode *child = node->Childs[i];
-			polygon.push_back(child->Contour);
-			for (int j = 0; j < child->ChildCount(); j++)
-				contours.append(child->Childs[j]);
+		PolyPath64 *node = contours.takeFirst();
+		Paths64 polygon;
+		polygon.push_back(node->Polygon());
+		for (size_t i = 0; i < node->Count(); i++) {
+			PolyPath64 *child = node->Child(i);
+			polygon.push_back(child->Polygon());
+			for (size_t j = 0; j < child->Count(); j++)
+				contours.append(child->Child(j));
 		}
 		polygons.append(polygon);
 	}
 }
 
-IntPoint findTopLeftMostPoint(Paths &paths) {
-	IntPoint pt = paths[0][0];
-	cInt leftDistance = pt.X + pt.Y;
+Point64 findTopLeftMostPoint(Paths64 &paths) {
+	Point64 pt = paths[0][0];
+	int64_t leftDistance = pt.x + pt.y;
 	for (size_t j = 0; j < paths.size(); j++) {
-		Path polygon = paths[0];
+		Path64 polygon = paths[0];
 		for (size_t i = 0; i < polygon.size(); i++) {
-			cInt dist = polygon[i].X + polygon[i].Y;
+			int64_t dist = polygon[i].x + polygon[i].y;
 			if (dist < leftDistance) {
 				leftDistance = dist;
 				pt = polygon[i];
@@ -427,60 +423,61 @@ IntPoint findTopLeftMostPoint(Paths &paths) {
 	return pt;
 }
 
-QList<Paths> convertCopperPolygonsToGroundPlane(Paths nonCopper, Paths thermalReliefPads, double clipperDPI, double keepoutMils, QPointF *seedPoint) {
-	Paths eroded, intermediate, nonCopperMinusKeepout;
-	PolyTree groundFill;
-	CleanPolygons(nonCopper);
-	CleanPolygons(thermalReliefPads);
+QList<Paths64> convertCopperPolygonsToGroundPlane(Paths64 nonCopper, Paths64 thermalReliefPads, double clipperDPI, double keepoutMils, QPointF *seedPoint) {
+	Paths64 eroded, intermediate, nonCopperMinusKeepout;
+	PolyTree64 groundFill;
+	// Clipper2 has no CleanPolygons; SimplifyPaths with Clipper1's default tolerance is the closest equivalent.
+	nonCopper = SimplifyPaths(nonCopper, 1.415, true);
+	thermalReliefPads = SimplifyPaths(thermalReliefPads, 1.415, true);
 
 	ClipperOffset co;
-	co.AddPaths(nonCopper, jtRound, etClosedPolygon);
-	co.Execute(nonCopperMinusKeepout, -keepoutMils / 1000 * clipperDPI);
+	co.AddPaths(nonCopper, JoinType::Round, EndType::Polygon);
+	co.Execute(-keepoutMils / 1000 * clipperDPI, nonCopperMinusKeepout);
 
 	double cappedKeepoutMils = std::max(keepoutMils / 4.0, 1.0);
 
 	co.Clear();
-	co.AddPaths(nonCopperMinusKeepout, jtRound, etClosedPolygon);
-	co.Execute(intermediate, -cappedKeepoutMils / 1000 * clipperDPI);
+	co.AddPaths(nonCopperMinusKeepout, JoinType::Round, EndType::Polygon);
+	co.Execute(-cappedKeepoutMils / 1000 * clipperDPI, intermediate);
 	co.Clear();
-	co.AddPaths(intermediate, jtRound, etClosedPolygon);
-	co.Execute(eroded, cappedKeepoutMils  / 1000 * clipperDPI);
-	CleanPolygons(eroded);
+	co.AddPaths(intermediate, JoinType::Round, EndType::Polygon);
+	co.Execute(cappedKeepoutMils  / 1000 * clipperDPI, eroded);
+	eroded = SimplifyPaths(eroded, 1.415, true);
 
-	Clipper clipper;
-	clipper.AddPaths(eroded, ptSubject, true);
-	clipper.AddPaths(thermalReliefPads, ptClip, true);
-	clipper.Execute(ctDifference, groundFill, pftPositive, pftPositive);
+	Clipper64 clipper;
+	clipper.AddSubject(eroded);
+	clipper.AddClip(thermalReliefPads);
+	clipper.Execute(ClipType::Difference, FillRule::Positive, groundFill);
 
-	QList<Paths> sortedPolygons;
+	QList<Paths64> sortedPolygons;
 	if (seedPoint == NULL) {
 		sortPolygons(groundFill, sortedPolygons);
 	} else {
-		sortedPolygons.append(findPolygonForPoint(groundFill, IntPoint((cInt) seedPoint->x(), (cInt) seedPoint->y())));
+		sortedPolygons.append(findPolygonForPoint(groundFill, Point64((int64_t) seedPoint->x(), (int64_t) seedPoint->y())));
 	}
 	return sortedPolygons;
 }
 
-void GroundPlaneGenerator::makeCopperFillFromPolygons(QList<Paths> &sortedPolygons, double res,
+void GroundPlaneGenerator::makeCopperFillFromPolygons(QList<Paths64> &sortedPolygons, double res,
 		const QString &colorString, bool makeConnectorFlag, QSizeF minAreaInches, double minDimensionInches) {
 	static const double standardConnectorWidth = .075;
 	double targetDiameter = res * standardConnectorWidth;
 	double targetDiameterAnd = targetDiameter * 1.25;
 	double targetRadius = targetDiameter / 2;
 	for(int k = 0; k < sortedPolygons.size(); k++) {
-		Paths fragment = sortedPolygons[k];
-		int minX = std::numeric_limits<int>::max();
-		int minY = std::numeric_limits<int>::max();
-		int maxX = std::numeric_limits<int>::min();
-		int maxY = std::numeric_limits<int>::min();
+		Paths64 fragment = sortedPolygons[k];
+		int64_t minX = std::numeric_limits<int64_t>::max();
+		int64_t minY = std::numeric_limits<int64_t>::max();
+		int64_t maxX = std::numeric_limits<int64_t>::min();
+		int64_t maxY = std::numeric_limits<int64_t>::min();
 
 		for (size_t i = 0; i < fragment.size(); i++) {
 			for (size_t j = 0; j < fragment[i].size(); j++) {
-				IntPoint pt = fragment[i][j];
-				minX = std::min(minX, (int) pt.X);
-				minY = std::min(minY, (int) pt.Y);
-				maxX = std::max(maxX, (int) pt.X);
-				maxY = std::max(maxY, (int) pt.Y);
+				Point64 pt = fragment[i][j];
+				minX = std::min(minX, pt.x);
+				minY = std::min(minY, pt.y);
+				maxX = std::max(maxX, pt.x);
+				maxY = std::max(maxY, pt.y);
 			}
 		}
 
@@ -500,24 +497,24 @@ void GroundPlaneGenerator::makeCopperFillFromPolygons(QList<Paths> &sortedPolygo
 		pSvg << QString("<path fill='%1' stroke='none' stroke-width='0' d='").arg(colorString);
 		for (size_t i = 0; i < fragment.size(); i++) {
 			for (size_t j = 0; j < fragment[i].size(); j++) {
-				IntPoint pt = fragment[i][j];
+				Point64 pt = fragment[i][j];
 				pSvg << QString(j == 0 ? "M" : "L");
-				pSvg << QString("%1,%2 ").arg(pt.X - minX).arg(pt.Y - minY);
+				pSvg << QString("%1,%2 ").arg(pt.x - minX).arg(pt.y - minY);
 			}
 			pSvg << "Z";
 		}
 		pSvg << "'/>\n";
 		if (makeConnectorFlag) {
 			ClipperOffset co2(2.0, 10);
-			Paths openedForConnector;
-			co2.AddPaths(fragment, jtRound, etClosedPolygon);
-			co2.Execute(openedForConnector, -targetDiameterAnd / 2);
+			Paths64 openedForConnector;
+			co2.AddPaths(fragment, JoinType::Round, EndType::Polygon);
+			co2.Execute(-targetDiameterAnd / 2, openedForConnector);
 			if (openedForConnector.size()) {
 				pSvg << QString("<g id='%1'>").arg(ConnectorName);
-				IntPoint pt = findTopLeftMostPoint(openedForConnector);
+				Point64 pt = findTopLeftMostPoint(openedForConnector);
 				pSvg << QString("<circle cx='%1' cy='%2' r='%3' fill='%4' stroke='none'/>")
-						.arg(pt.X - minX)
-						.arg(pt.Y - minY)
+						.arg(pt.x - minX)
+						.arg(pt.y - minY)
 						.arg(targetRadius)
 						.arg(colorString);
 				pSvg << QString("</g>\n");

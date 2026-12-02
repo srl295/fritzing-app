@@ -18,6 +18,28 @@ Please provide steps, what operating system you are on, including the version. A
 
 Some of those don't need C++ skills, like reproducing an issue on a certain platform, or verifying translations of languages we don't speak. If there is something for you, you might want to check the [developer instructions](https://github.com/fritzing/fritzing-app/wiki) next. This includes information about how to compile and run the Fritzing app.
 
+## Mac Build
+
+1. install <https://brew.sh>
+
+2. install deps
+
+```shell
+$ brew install pkgconfig qt qt-creator boost libgit2 boost libngspice quazip
+$ git clone https://github.com/svgpp/svgpp -b v1.3.1 svgpp-1.3.1
+```
+
+3. get src
+
+```shell
+$ git clone https://github.com/fritzing/fritzing-app
+$ git clone https://github.com/fritzing/fritzing-parts
+```
+
+4. open `fritzing-app/phoenix.pro` with QT Creator
+
+5. build by clicking the green arrow
+
 ## Project Structure
 
 * **help** - End-user documentation included with the app. 
